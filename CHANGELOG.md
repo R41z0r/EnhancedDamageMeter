@@ -4,6 +4,12 @@ Standalone package for the EnhanceQoL damage meter.
 
 ## Unreleased
 
+## [13.27.0] - 2026-12-04
+
+### Changed
+
+- Updated the Damage Meter and shared helpers with changes from Enhance QoL 13.27.0.
+
 ## [13.26.1] - 2026-12-01
 
 ### Changed
