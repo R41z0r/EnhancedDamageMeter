@@ -31,6 +31,8 @@ local env = setmetatable({
 	EnhanceQoL = parent,
 	STANDARD_TEXT_FONT = "fallback", CopyTable = copy,
 	GetBuildInfo = function() return "", "", "", interfaceVersion end,
+	WOW_PROJECT_MAINLINE = 1,
+	WOW_PROJECT_ID = interfaceVersion >= 100000 and 1 or 2,
 	CreateFrame = function()
 		local frame = { RegisterEvent = noop }
 		function frame:SetScript(kind, callback) self[kind] = callback end
@@ -69,6 +71,24 @@ assert(selection.system:GetSystemName() == "", "hidden selection label must rema
 assert(addon.variables.isForever == (interfaceVersion >= 16000 and interfaceVersion < 17000))
 print("Standalone selection label passed for interface " .. interfaceVersion)
 loadFile("Functions.lua")
+local canSetSecretScalar = assert(addon.functions.CanSetSecretScalar, "missing standalone status bar scalar check")
+local secretAmount = {}
+env.issecretvalue = function(value) return rawequal(value, secretAmount) end
+assert(canSetSecretScalar(42), "public amounts must remain usable")
+assert(canSetSecretScalar(secretAmount), "clients without secret tags or capabilities retain native handling")
+env.Enum = { SecretTag = { Quantity = 1 } }
+env.hassecrettag = function() return false end
+assert(canSetSecretScalar(secretAmount) == (interfaceVersion < 120200 or addon.variables.isForever),
+	"only newer Retail clients require the Quantity tag")
+env.hassecrettag = function(value, tag) return rawequal(value, secretAmount) and tag == 1 end
+assert(canSetSecretScalar(secretAmount), "tagged quantities must pass through")
+env.Enum = { SecretCapability = { Scalar = 2 } }
+assert(not canSetSecretScalar(secretAmount), "missing capability check must fail closed")
+env.hasallsecretcaps = function() return false end
+assert(not canSetSecretScalar(secretAmount), "opaque amounts must use the bar fallback")
+env.hasallsecretcaps = function(value, capability) return rawequal(value, secretAmount) and capability == 2 end
+assert(canSetSecretScalar(secretAmount), "scalar amounts must pass through")
+env.Enum, env.issecretvalue, env.hassecrettag, env.hasallsecretcaps = nil, nil, nil, nil
 loadFile("General/DurationText.lua")
 assert(type(addon.functions.ConfigureDurationTextBinding) == "function")
 addon.EditModeLib = {

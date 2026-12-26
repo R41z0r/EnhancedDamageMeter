@@ -6,6 +6,16 @@ local SharedMedia = LibStub("LibSharedMedia-3.0", true)
 addon.functions = addon.functions or {}
 addon.PixelUtil = addon.PixelUtil or {}
 
+local usesTaggedQuantities = WOW_PROJECT_MAINLINE and WOW_PROJECT_ID == WOW_PROJECT_MAINLINE and select(4, GetBuildInfo()) >= 120200
+
+function addon.functions.CanSetSecretScalar(value)
+	if not (issecretvalue and issecretvalue(value)) then return true end
+	local caps = Enum and Enum.SecretCapability
+	if caps then return hasallsecretcaps and hasallsecretcaps(value, caps.Scalar) == true or false end
+	local quantity = Enum and Enum.SecretTag and Enum.SecretTag.Quantity
+	return not (usesTaggedQuantities and hassecrettag and quantity) or hassecrettag(value, quantity)
+end
+
 local PixelUtil = addon.PixelUtil
 
 function PixelUtil.ApplyTexturePixelSnapping(texture, bias)

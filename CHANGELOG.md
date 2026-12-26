@@ -4,6 +4,12 @@ Standalone package for the EnhanceQoL damage meter.
 
 ## Unreleased
 
+## [13.32.0.1] - 2026-12-26
+
+### Fixed
+
+- Repeated Lua errors when live damage rows update.
+
 ## [13.32.0] - 2026-12-25
 
 ### Changed
