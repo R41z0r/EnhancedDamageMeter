@@ -4,6 +4,10 @@ Standalone package for the EnhanceQoL damage meter.
 
 ## Unreleased
 
+### Fixed
+
+- Fixed a Lua error when moving the cursor off a damage meter window or between its rows.
+
 ## [13.33.1] - 2026-12-27
 
 ### Changed

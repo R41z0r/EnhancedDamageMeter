@@ -6,6 +6,13 @@ local SharedMedia = LibStub("LibSharedMedia-3.0", true)
 addon.functions = addon.functions or {}
 addon.PixelUtil = addon.PixelUtil or {}
 
+function addon.functions.MouseIsOver(region, topOffset, bottomOffset, leftOffset, rightOffset)
+	if not region then return false end
+	if _G.MouseIsOver then return _G.MouseIsOver(region, topOffset, bottomOffset, leftOffset, rightOffset) end
+	if region.IsMouseOver then return region:IsMouseOver(topOffset, bottomOffset, leftOffset, rightOffset) end
+	return false
+end
+
 local usesTaggedQuantities = WOW_PROJECT_MAINLINE and WOW_PROJECT_ID == WOW_PROJECT_MAINLINE and select(4, GetBuildInfo()) >= 120200
 
 function addon.functions.CanSetSecretScalar(value)

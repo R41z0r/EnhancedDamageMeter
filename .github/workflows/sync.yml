@@ -1,8 +1,11 @@
 name: Sync published EQOL changes
 on:
-  schedule:
-    - cron: '37 * * * *'
   workflow_dispatch:
+    inputs:
+      source_tag:
+        description: Published stable EnhanceQoL Retail tag (empty for latest)
+        required: false
+        type: string
 permissions:
   contents: write
   actions: write
@@ -13,7 +16,7 @@ jobs:
   sync:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
       - name: Require completed previous release
@@ -21,23 +24,30 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version=$(python3 -c 'import json; print(json.load(open("source.json"))["version"])')
-          gh release view "$version" >/dev/null
-      - uses: actions/checkout@v4
+          gh release download "$version" -p "EnhancedDamageMeter-$version.zip" -O "$RUNNER_TEMP/previous.zip"
+      - uses: actions/checkout@v6
         with:
           repository: R41z0r/EnhanceQoL
           token: ${{ secrets.ENHANCEQOL_READ_TOKEN }}
           path: .source
           fetch-depth: 0
           persist-credentials: false
-      - name: Read published source releases
+      - name: Read published Retail release
         env:
           GH_TOKEN: ${{ secrets.ENHANCEQOL_READ_TOKEN }}
-        run: gh api --paginate --slurp repos/R41z0r/EnhanceQoL/releases > "$RUNNER_TEMP/source-releases.json"
+          SOURCE_TAG: ${{ inputs.source_tag }}
+        run: |
+          if [[ -z "$SOURCE_TAG" ]]; then
+            gh api --paginate --slurp repos/R41z0r/EnhanceQoL/releases > "$RUNNER_TEMP/source-releases.json"
+          else
+            [[ "$SOURCE_TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid stable Retail tag" >&2; exit 1; }
+            gh api "repos/R41z0r/EnhanceQoL/releases/tags/$SOURCE_TAG" --jq '[[.]]' > "$RUNNER_TEMP/source-releases.json"
+          fi
       - name: Compare published Retail payload
         id: candidate
-        run: python3 scripts/auto_release.py --source .source --releases "$RUNNER_TEMP/source-releases.json" --github-output "$GITHUB_OUTPUT"
-      - name: Test source release selection
-        run: python3 tests/auto_release.py
+        run: python3 scripts/auto_release.py --source .source --previous-zip "$RUNNER_TEMP/previous.zip" --releases "$RUNNER_TEMP/source-releases.json" --github-output "$GITHUB_OUTPUT"
+      - name: Test validation and update selection
+        run: python3 -B -m unittest discover -s tests -p "*.py"
       - name: Install validators
         if: steps.candidate.outputs.changed == 'true'
         run: sudo apt-get update && sudo apt-get install -y lua5.1 lua-check
@@ -45,17 +55,10 @@ jobs:
         if: steps.candidate.outputs.changed == 'true'
         run: |
           git -C .source checkout --detach "$(python3 -c 'import json; print(json.load(open("source.json"))["ref"])')"
-          bash .source/scripts/prepare_packager_gates.sh "${{ steps.candidate.outputs.version }}"
-          bash scripts/build.sh build/EnhancedDamageMeter .source
-          lua5.1 scripts/test_standalone.lua build/EnhancedDamageMeter 120105
-          lua5.1 scripts/test_standalone.lua build/EnhancedDamageMeter 120107
-          lua5.1 scripts/test_standalone.lua build/EnhancedDamageMeter 16001
-          find build/EnhancedDamageMeter -name '*.lua' -exec luac5.1 -p {} \;
-          python3 .source/scripts/check_lua_upvalues.py build/EnhancedDamageMeter
-          luacheck --no-color -q build/EnhancedDamageMeter
+          python3 -B scripts/validate.py build/EnhancedDamageMeter --source .source
           git diff --check
       - name: Commit and tag validated update
-        if: steps.candidate.outputs.changed == 'true'
+        if: github.ref == 'refs/heads/main' && steps.candidate.outputs.changed == 'true'
         env:
           VERSION: ${{ steps.candidate.outputs.version }}
         run: |
@@ -66,7 +69,7 @@ jobs:
           git tag -a "$VERSION" -m "$VERSION"
           git push --atomic origin HEAD:main "refs/tags/$VERSION"
       - name: Dispatch publication of immutable tag
-        if: steps.candidate.outputs.changed == 'true'
+        if: github.ref == 'refs/heads/main' && steps.candidate.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.candidate.outputs.version }}

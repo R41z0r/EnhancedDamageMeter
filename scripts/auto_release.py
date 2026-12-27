@@ -9,8 +9,98 @@ import re
 import subprocess
 import tarfile
 import tempfile
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+# Keep the source snapshot restricted to inputs consumed by scripts/build.sh.
+INPUTS = (
+    "EnhanceQoLDamageMeter/DamageMeter.lua", "EnhanceQoL/EnhanceQoL.toc",
+    "EnhanceQoL/Locales", "EnhanceQoL/General/DurationText.lua",
+    "EnhanceQoL/Icons/ClosedLock.tga", "EnhanceQoL/Icons/OpenLock.tga",
+    *(f"EnhanceQoL/Core/{name}.lua" for name in
+      ("EditMode", "EditModeNavigation", "EditModeNavigationDefaults", "EditModeNavigationProfiles")),
+    *(f"EnhanceQoL/libs/{name}" for name in
+      ("LibStub", "CallbackHandler-1.0", "AceLocale-3.0", "LibDeflate", "AceSerializer-3.0",
+       "LibSharedMedia-3.0", "EnhanceQoLEditMode")),
+    "scripts/prepare_packager_gates.sh", "scripts/packager_gates.py",
+)
+TOC = "EnhancedDamageMeter.toc"
+
+
+def normalized(name, data):
+    if name.endswith((".lua", ".toc", ".xml", ".txt")):
+        data = data.replace(b"\r\n", b"\n")
+    if name == TOC:
+        data = re.sub(rb"^## Version: .+$", b"## Version: @project-version@", data, flags=re.M)
+    return data
+
+
+def published_package(archive, version):
+    prefix = "EnhancedDamageMeter/"
+    with zipfile.ZipFile(archive) as package:
+        files = {p.filename[len(prefix):]: package.read(p) for p in package.infolist()
+                 if p.filename.startswith(prefix) and not p.is_dir()}
+    if f"## Version: {version}".encode() not in files[TOC].splitlines() or "DamageMeter.lua" not in files:
+        raise ValueError("Previous standalone ZIP does not match the pinned release")
+    return {name: normalized(name, data) for name, data in files.items()}
+
+
+def locale_usage(files):
+    # Include literal values passed indirectly through rule/option tables.
+    # Unknown computed lookups require a full comparison.
+    code = "\n".join(data.decode() for name, data in files.items()
+                     if name.endswith(".lua") and not name.startswith("Locales/")
+                     and (not name.startswith("libs/") or name.startswith("libs/EnhanceQoLEditMode/")))
+    dynamic = {"label", "inverseLabel", "hideLabel", "info.locale", "labelKey",
+               '"xpBarText" .. side', 'side .. " text"'}
+    for expr in re.findall(r"\b(?:L|locale)\s*\[([^\]]+)\]", code):
+        if not re.fullmatch(r"\"[^\"]*\"|'[^']*'", expr) and expr not in dynamic:
+            return None
+    # Also cover the computed navigation labels. Checking substrings can
+    # produce an extra comparison, but cannot miss a literal embedded in Lua.
+    return code + "\n" + "\n".join(
+        [f"xpBarTextExtra{i}" for i in range(1, 5)] + [f"{side} text" for side in ("Left", "Center", "Right")]
+    )
+
+
+def relevant_delta(delta, keys):
+    # Skip only complete, unused, single-line translations. Multiline records,
+    # metadata, binary changes, and uncertain syntax all require comparison.
+    if not delta:
+        return False
+    if keys is None:
+        return True
+    for line in delta.splitlines():
+        if line.startswith(("diff --git ", "index ", "--- ", "+++ ", "@@ ")):
+            continue
+        entry = re.fullmatch(r'''[+-]L\["([^"\\]+)"\] = (?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')''', line)
+        if not entry or entry[1] in keys:
+            return True
+    return False
+
+
+def needs_build(source, previous, commit, published):
+    # Comparing both pins with today's templates would hide standalone-only fixes.
+    icons = {str(p.relative_to(ROOT)) for p in (ROOT / "Icons").rglob("*") if p.is_file() and p.name != ".DS_Store"}
+    if icons != {p for p in published if p.startswith("Icons/")} - {"Icons/OpenLock.tga", "Icons/ClosedLock.tga"}:
+        return True
+    for name in ["Core.lua", "Functions.lua", "Settings.lua", TOC, *icons]:
+        current = normalized(name, (ROOT / name).read_bytes())
+        old = published.get(name, b"")
+        if name == TOC:
+            current, old = (re.sub(rb"^## Interface: .+$", b"", data, flags=re.M) for data in (current, old))
+        if current != old:
+            return True
+    diff = ["git", "-C", str(source), "diff", "--no-renames", previous, commit]
+    paths = subprocess.check_output([*diff, "--name-only", "--", *INPUTS], text=True).splitlines()
+    if not paths:
+        return False
+    if any(not path.startswith("EnhanceQoL/Locales/") for path in paths):
+        return True
+    delta = subprocess.check_output([*diff, "-U0", "--", *paths], text=True)
+    return relevant_delta(delta, locale_usage(published))
 
 
 def latest_retail(pages):
@@ -23,7 +113,7 @@ def latest_retail(pages):
 
 def snapshot(source, commit, target, version):
     target.mkdir()
-    archive = subprocess.check_output(['git', '-C', str(source), 'archive', commit])
+    archive = subprocess.check_output(['git', '-C', str(source), 'archive', commit, '--', *INPUTS, 'scripts/check_lua_upvalues.py'])
     with tarfile.open(fileobj=io.BytesIO(archive)) as files:
         files.extractall(target, members=[p for p in files.getmembers() if p.isfile() or p.isdir()], filter='data')
     # The gate script uses the index to enumerate maintained files.
@@ -32,11 +122,13 @@ def snapshot(source, commit, target, version):
     subprocess.run(['bash', str(target / 'scripts/prepare_packager_gates.sh'), version], check=True)
 
 
-def payload(source, commit, target, version):
-    snapshot(source, commit, target / 'source', version)
-    output = target / 'addon'
-    subprocess.run(['bash', str(ROOT / 'scripts/build.sh'), str(output), str(target / 'source')], check=True)
-    return {str(p.relative_to(output)): p.read_bytes() for p in output.rglob('*') if p.is_file()}
+def payload(source, commit, version):
+    output = ROOT / 'build/EnhancedDamageMeter'
+    with tempfile.TemporaryDirectory(prefix='edm-source-') as temp:
+        target = Path(temp) / 'source'
+        snapshot(source, commit, target, version)
+        subprocess.run(['bash', str(ROOT / 'scripts/build.sh'), str(output), str(target)], check=True)
+    return {str(p.relative_to(output)): normalized(p.name, p.read_bytes()) for p in output.rglob('*') if p.is_file()}
 
 
 def differences(before, after):
@@ -46,6 +138,7 @@ def differences(before, after):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', type=Path, required=True)
+    parser.add_argument('--previous-zip', type=Path, required=True)
     parser.add_argument('--releases', type=Path, required=True)
     parser.add_argument('--github-output', type=Path, required=True)
     args = parser.parse_args()
@@ -55,6 +148,12 @@ def main():
         print('No published stable Retail release found.')
         return
     version = release['tag_name']
+    # Standalone hotfixes may add a fourth component to a stable source version.
+    if not re.fullmatch(r'[0-9]+(?:\.[0-9]+){2,3}', config['version']):
+        raise ValueError('Automatic updates require a stable baseline')
+    if tuple(map(int, version.split('.'))) <= tuple(map(int, config['version'].split('.'))):
+        print('No newer published source.')
+        return
     commit = subprocess.check_output(['git', '-C', str(args.source), 'rev-parse', '--verify',
                                       f'refs/tags/{version}^{{commit}}'], text=True).strip()
     ancestor = subprocess.run(['git', '-C', str(args.source), 'merge-base', '--is-ancestor', config['ref'], commit])
@@ -62,18 +161,14 @@ def main():
         print('Published source does not contain the baseline; refusing downgrade.')
         return
     ancestor.check_returncode()
-    assert re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', config['version'])
-    if commit == config['ref'] or tuple(map(int, version.split('.'))) <= tuple(map(int, config['version'].split('.'))):
+    if commit == config['ref']:
         print('No newer published source.')
         return
-    with tempfile.TemporaryDirectory(prefix='edm-source-') as temp:
-        temp = Path(temp)
-        (temp / 'before').mkdir()
-        (temp / 'after').mkdir()
-        before = payload(args.source, config['ref'], temp / 'before', config['version'])
-        after = payload(args.source, commit, temp / 'after', version)
-        changes = differences(before, after)
-    report = '# Source comparison\n\n' + ('\n'.join('- ' + p for p in changes) if changes else 'No changes in the extracted addon.') + '\n'
+    before = published_package(args.previous_zip, config['version'])
+    changes = []
+    if needs_build(args.source, config['ref'], commit, before):
+        changes = differences(before, payload(args.source, commit, version))
+    report = '# Source comparison\n\n' + ('\n'.join('- ' + p for p in changes) if changes else 'No relevant standalone changes.') + '\n'
     (ROOT / 'source-report.md').write_text(report)
     print(report)
     if not changes:

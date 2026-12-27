@@ -1,0 +1,27 @@
+#!/bin/sh
+set -eu
+export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
+git diff --cached --quiet -- . ':(exclude)*.md' && exit 0
+
+# Validate the index, including partial commits, against the pinned source.
+source_dir=$(cd "${ENHANCEQOL_SOURCE_DIR:-../WoWAddons/Raizor}" && pwd) || {
+    echo 'Set ENHANCEQOL_SOURCE_DIR to the local source checkout.' >&2
+    exit 1
+}
+snapshot=$(mktemp -d)
+trap 'rm -rf "$snapshot"' EXIT
+git checkout-index --all --prefix="$snapshot/"
+unset $(git rev-parse --local-env-vars)
+cd "$snapshot"
+python3 -B -m unittest discover -s tests -p '*.py'
+python3 -B - "$source_dir" <<'PY'
+import json
+from pathlib import Path
+import sys
+from scripts.auto_release import snapshot
+
+pin = json.loads(Path("source.json").read_text())
+snapshot(Path(sys.argv[1]), pin["ref"], Path("source").resolve(), pin["version"])
+PY
+bash scripts/build.sh build/EnhancedDamageMeter source
+python3 -B scripts/validate.py build/EnhancedDamageMeter --source source

@@ -11,6 +11,7 @@ ignore:
   - .env
   - .git
   - .github
+  - .githooks
   - .gitignore
   - .luacheckrc
   - build

@@ -5,15 +5,16 @@ local function read(path)
 	local file = assert(io.open(root .. "/" .. path))
 	local text = file:read("*a")
 	file:close()
-	return text
+	return (text:gsub("\r\n", "\n"))
 end
 local function section(source, first, last)
 	local start = assert(source:find(first, 1, true), first)
 	return source:sub(start, assert(source:find(last, start + #first, true), last) - 1)
 end
-local function compile(source, env)
-	if setfenv then return setfenv(assert(loadstring(source)), env) end
-	return assert(load(source, "standalone integration", "t", env))
+local function compile(source, env, name)
+	name = name or "standalone integration"
+	if setfenv then return setfenv(assert(loadstring(source, name)), env) end
+	return assert(load(source, name, "t", env))
 end
 local noop = function() end
 local function copy(value)
@@ -51,11 +52,22 @@ local env = setmetatable({
 	InCombatLockdown = function() return false end,
 }, { __index = _G })
 env._G = env
-local function loadFile(path) return compile(read(path), env)("EnhancedDamageMeter", addon) end
+-- Keep the simulated host load order in sync with the shipped TOC.
+local files = {}
+for entry in read("EnhancedDamageMeter.toc"):gmatch("[^\n]+") do
+	local path = entry:gsub("\\", "/")
+	if path == "libs/EnhanceQoLEditMode/EnhanceQoLEditMode.lua"
+		or (path:match("%.lua$") and not path:match("^#") and not path:match("^libs/") and not path:match("^Locales/")) then
+		files[#files + 1] = path
+	end
+end
+local function loadFile(path)
+	assert(table.remove(files, 1) == path, "unexpected standalone TOC order, expected " .. path)
+	return compile(read(path), env, "@" .. path)("EnhancedDamageMeter", addon)
+end
+assert(table.remove(files, 1) == "libs/EnhanceQoLEditMode/EnhanceQoLEditMode.lua", "missing Edit Mode library in TOC")
 loadFile("Core.lua")
 assert(env.EnhancedDamageMeter == addon and env.EnhanceQoL == parent)
-frames[1].OnEvent(frames[1], "ADDON_LOADED", "EnhancedDamageMeter")
-assert(addon.variables.isTBC == false and addon.db.damageMeterEnabled)
 -- The modern Blizzard selection label reads system:GetSystemName() on click.
 -- Exercise the actual shared-library initialization with the standalone host.
 local selection = { Label = { SetText = noop } }
@@ -105,6 +117,18 @@ loadFile("Core/EditModeNavigationProfiles.lua")
 assert(addon.EditModeNavigation and not parent.EditModeNavigation, "navigation leaked to parent addon")
 addon.EditMode:_configureManagerTogglePanel()
 assert(addon.EditModeLib.panel.title)
+loadFile("DamageMeter.lua")
+loadFile("Settings.lua")
+assert(addon.DamageMeter and not parent.DamageMeter, "meter leaked into the parent addon")
+assert(#files == 0, "untested standalone TOC entry")
+frames[1].OnEvent(frames[1], "ADDON_LOADED", "EnhancedDamageMeter")
+assert(addon.variables.isTBC == false and addon.db.damageMeterEnabled)
+for i = 3, #arg do
+	local scope, key, location = arg[i]:match("^(%w+)%.([%w_]+)=(.+)$")
+	assert(type(addon[scope] and addon[scope][key]) == "function", location .. ": missing standalone helper addon." .. scope .. "." .. key)
+end
+assert(loadfile("tests/runtime.lua"))(addon, env)
+
 local source = read("DamageMeter.lua")
 local defaults = section(source, "local DEFAULT_WINDOW =", "\n}") .. "\n}\nreturn DEFAULT_WINDOW"
 env.DEFAULT_WINDOW = compile(defaults, env)()

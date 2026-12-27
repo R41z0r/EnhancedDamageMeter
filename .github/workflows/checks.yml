@@ -1,0 +1,45 @@
+name: Standalone checks
+
+on:
+  pull_request:
+    paths-ignore:
+      - '**/*.md'
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**/*.md'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: standalone-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Test validation and update selection
+        run: python3 -B -m unittest discover -s tests -p "*.py"
+      # Fork PRs use the published shared modules, with no private source checkout.
+      - name: Download published standalone modules
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download --repo "$GITHUB_REPOSITORY" -p 'EnhancedDamageMeter-*.zip' -O "$RUNNER_TEMP/standalone.zip"
+      - name: Install validators
+        run: sudo apt-get update && sudo apt-get install -y lua5.1 lua-check
+      - name: Check proposed host against published modules
+        run: |
+          unzip -q "$RUNNER_TEMP/standalone.zip" -d build
+          addon=build/EnhancedDamageMeter
+          cp Core.lua Functions.lua Settings.lua "$addon/"
+          # The source release supplies the interface list. Test the proposed TOC order.
+          sed -n '/^## Interface:/p' "$addon/EnhancedDamageMeter.toc" > build/host.toc
+          sed '/^## Interface:/d' EnhancedDamageMeter.toc >> build/host.toc
+          mv build/host.toc "$addon/EnhancedDamageMeter.toc"
+          python3 -B scripts/validate.py "$addon"
