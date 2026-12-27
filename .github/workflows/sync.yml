@@ -1,4 +1,5 @@
 name: Sync published EQOL changes
+run-name: Sync published EQOL changes for ${{ inputs.source_tag || 'latest' }}
 on:
   workflow_dispatch:
     inputs:

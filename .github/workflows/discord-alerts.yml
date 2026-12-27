@@ -1,0 +1,78 @@
+name: Discord CI alerts
+
+on:
+  workflow_run:
+    workflows: [Standalone checks, Sync published EQOL changes, Release]
+    types: [completed]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  notify:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      contains(fromJSON('["failure","timed_out","startup_failure"]'), github.event.workflow_run.conclusion)
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      # No checkout, artifacts or code from the triggering run.
+      - name: Notify the private Discord channel
+        env:
+          WEBHOOK: ${{ secrets.DISCORD_CI_ALERTS_WEBHOOK }}
+        shell: python
+        run: |
+          import hashlib
+          import http.client
+          import json
+          import os
+          import re
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          addon = repo.split("/")[1]
+          if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
+              run_id = int(os.environ["GITHUB_RUN_ID"])
+              title = f"🧪 Test · {addon}"
+          else:
+              with open(os.environ["GITHUB_EVENT_PATH"]) as event:
+                  run = json.load(event)["workflow_run"]
+              run_id = int(run["id"])
+              stage = {
+                  "Sync published EQOL changes": "Sync", "Sync standalone addons": "Sync",
+                  "Release": "Release", "Publish release": "Release", "Public downloads": "Downloads",
+                  "Checks": "Checks", "Branch push": "Checks", "Standalone checks": "Checks",
+                  "Build and validate": "Build",
+              }.get(run.get("name"), "GitHub Actions")
+              version = run.get("head_branch") or ""
+              if stage == "Sync":
+                  version = (run.get("display_title") or "").rpartition(" ")[2]
+              title = f"❌ {addon} · {stage}"
+              if run["event"] != "pull_request" and re.fullmatch(r"[0-9]+(?:\.[0-9]+){2,3}(?:-(?:alpha|beta|rc)[0-9]*)?", version):
+                  title += f" · {version}"
+
+          link = f"https://github.com/{repo}/actions/runs/{run_id}"
+          payload = {"content": f"{title} — [Lauf öffnen]({link})", "allowed_mentions": {"parse": []}, "flags": 4}
+          hook = re.fullmatch(r"https://discord\.com(/api(?:/v[0-9]+)?/webhooks/[0-9]+/[A-Za-z0-9._-]+)", os.environ["WEBHOOK"].strip())
+          if not hook:
+              raise SystemExit("Missing or invalid DISCORD_CI_ALERTS_WEBHOOK")
+
+          # Check the destination before sending without publishing the private channel ID.
+          def discord(method, body=None):
+              client = http.client.HTTPSConnection("discord.com", timeout=15)
+              try:
+                  path = hook[1] + ("?wait=true" if body else "")
+                  client.request(method, path, body, {"Content-Type": "application/json", "User-Agent": "GitHub-Actions-CI-Alerts/1.0"})
+                  response = client.getresponse()
+                  if response.status != 200:
+                      raise SystemExit(f"Discord {method} failed (HTTP {response.status})")
+                  return json.load(response)
+              finally:
+                  client.close()
+
+          channel = discord("GET")["channel_id"]
+          if hashlib.sha256(channel.encode()).hexdigest() != "99c1cc1450f4d319732de2d04c7f034b00402252098ab6ac3ea1835d2dba071d":
+              raise SystemExit("Discord webhook points to a different channel")
+          message = discord("POST", json.dumps(payload))
+          if message.get("channel_id") != channel or not message.get("id"):
+              raise SystemExit("Discord did not confirm delivery")
+          print("Discord confirmed delivery.")
