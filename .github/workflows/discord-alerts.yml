@@ -10,6 +10,8 @@ permissions: {}
 
 jobs:
   notify:
+    permissions:
+      actions: read
     if: >-
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
       contains(fromJSON('["failure","timed_out","startup_failure"]'), github.event.workflow_run.conclusion)
@@ -19,9 +21,11 @@ jobs:
       # No checkout, artifacts or code from the triggering run.
       - name: Notify the private Discord channel
         env:
+          GH_TOKEN: ${{ github.token }}
           WEBHOOK: ${{ secrets.DISCORD_CI_ALERTS_WEBHOOK }}
         shell: python
         run: |
+          from datetime import datetime
           import hashlib
           import http.client
           import json
@@ -30,28 +34,106 @@ jobs:
 
           repo = os.environ["GITHUB_REPOSITORY"]
           addon = repo.split("/")[1]
-          if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
-              run_id = int(os.environ["GITHUB_RUN_ID"])
-              title = f"🧪 Test · {addon}"
-          else:
-              with open(os.environ["GITHUB_EVENT_PATH"]) as event:
-                  run = json.load(event)["workflow_run"]
-              run_id = int(run["id"])
+          failures = {"failure": "fehlgeschlagen", "timed_out": "Zeitlimit überschritten", "startup_failure": "Start fehlgeschlagen"}
+
+          def failed_jobs(run_id, attempt):
+              # A rerun may have different failures. Read only the triggering attempt.
+              client = http.client.HTTPSConnection("api.github.com", timeout=8)
+              try:
+                  path = f"/repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"
+                  client.request("GET", path, headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"], "User-Agent": "GitHub-Actions-CI-Alerts"})
+                  response = client.getresponse()
+                  if response.status != 200:
+                      return []
+                  return [job for job in json.load(response)["jobs"] if job["conclusion"] in failures]
+              finally:
+                  client.close()
+
+          def job_field(job, link, pr):
+              # Never relay arbitrary PR text, generated shell commands or log lines.
+              def label(value, fallback):
+                  action = re.fullmatch(r"(?:Post )?Run (actions/(?:checkout|upload-artifact|download-artifact))@v[0-9]+", value)
+                  if action:
+                      return action[1]
+                  if pr and value not in {
+                      "checks", "check", "Set up job", "Check paths in the proposed merge", "Install check tools",
+                      "Validate locales and release tooling", "Check Lua", "Test validation and update selection",
+                      "Download published standalone modules", "Install validators", "Check proposed host against published modules",
+                      "Read source pin", "Test source release selection",
+                  }:
+                      return fallback
+                  if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._(),/-]{0,99}", value) or value.startswith(("Run ", "Post Run ")):
+                      return fallback
+                  return value
+
+              job_link = f"{link}/job/{int(job['id'])}"
+              name = label(job["name"], "GitHub Actions")
+              step = next((s for s in job.get("steps", []) if s["conclusion"] in failures), None)
+              if step:
+                  number = int(step["number"])
+                  text = label(step["name"], "")
+                  caption = f"Schritt {number} · {text}" if text else f"Schritt {number} öffnen"
+                  value = f"[{caption}]({job_link}#step:{number}:1)"
+              else:
+                  value = f"[Job öffnen]({job_link})"
+              return {"name": f"Job · {name}", "value": value}
+
+          def failure_card(run):
+              run_id, attempt = int(run["id"]), int(run.get("run_attempt") or 1)
+              link = f"https://github.com/{repo}/actions/runs/{run_id}"
               stage = {
                   "Sync published EQOL changes": "Sync", "Sync standalone addons": "Sync",
                   "Release": "Release", "Publish release": "Release", "Public downloads": "Downloads",
                   "Checks": "Checks", "Branch push": "Checks", "Standalone checks": "Checks",
                   "Build and validate": "Build",
-              }.get(run.get("name"), "GitHub Actions")
-              version = run.get("head_branch") or ""
-              if stage == "Sync":
-                  version = (run.get("display_title") or "").rpartition(" ")[2]
-              title = f"❌ {addon} · {stage}"
-              if run["event"] != "pull_request" and re.fullmatch(r"[0-9]+(?:\.[0-9]+){2,3}(?:-(?:alpha|beta|rc)[0-9]*)?", version):
-                  title += f" · {version}"
+              }.get(run["name"], "GitHub Actions")
+              title = f"❌ **{addon} · {stage} {failures[run['conclusion']]}**"
+              ref = run.get("head_branch") or ""
+              pr = run["event"] == "pull_request"
+              if pr:
+                  pulls = run.get("pull_requests") or []
+                  source = f"Pull Request #{int(pulls[0]['number'])}" if pulls else "Pull Request"
+              else:
+                  source = {"push": "Push", "workflow_dispatch": "Workflow-Dispatch"}.get(run["event"], "GitHub Actions")
+                  if stage == "Sync":
+                      tag = (run.get("display_title") or "").rpartition(" ")[2]
+                      if re.fullmatch(r"[0-9]+(?:\.[0-9]+){2,3}(?:-(?:alpha|beta|rc)[0-9]*)?", tag):
+                          source = f"Quelle `{tag}`"
+                  if re.fullmatch(r"[A-Za-z0-9._/-]{1,100}", ref):
+                      source += f" auf `{ref}`"
+              if re.fullmatch("[a-f0-9]{40}", run.get("head_sha") or ""):
+                  source += f" · `{run['head_sha'][:8]}`"
 
-          link = f"https://github.com/{repo}/actions/runs/{run_id}"
-          payload = {"content": f"{title} — [Lauf öffnen]({link})", "allowed_mentions": {"parse": []}, "flags": 4}
+              footer = [run["name"], f"Versuch {attempt}"]
+              try:
+                  start = datetime.fromisoformat((run.get("run_started_at") or "").replace("Z", "+00:00"))
+                  end = datetime.fromisoformat((run.get("updated_at") or "").replace("Z", "+00:00"))
+                  minutes, seconds = divmod(max(0, int((end - start).total_seconds())), 60)
+                  footer.append(f"{minutes} min {seconds} s" if minutes else f"{seconds} s")
+              except (ValueError, TypeError):
+                  pass
+              card = {"color": 0xED4245, "description": source}
+              try:
+                  jobs = failed_jobs(run_id, attempt)
+                  if jobs:
+                      card["fields"] = [job_field(job, link, pr) for job in jobs[:3]]
+                      if len(jobs) > 3:
+                          footer.append(f"+{len(jobs) - 3} weitere Fehler")
+              except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError):
+                  print("Job details unavailable. Sending the run summary.")
+              if not card.get("fields"):
+                  footer.append("Keine Jobdetails verfügbar")
+              card["footer"] = {"text": " · ".join(footer)}
+              return {"content": f"{title} · [Lauf #{int(run['run_number'])} öffnen](<{link}>)", "embeds": [card]}
+
+          if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
+              link = f"https://github.com/{repo}/actions/runs/{int(os.environ['GITHUB_RUN_ID'])}"
+              payload = {"content": f"🧪 Test · {addon} — [Lauf öffnen]({link})", "flags": 4}
+          else:
+              with open(os.environ["GITHUB_EVENT_PATH"]) as event:
+                  payload = failure_card(json.load(event)["workflow_run"])
+
+          payload["allowed_mentions"] = {"parse": []}
           hook = re.fullmatch(r"https://discord\.com(/api(?:/v[0-9]+)?/webhooks/[0-9]+/[A-Za-z0-9._-]+)", os.environ["WEBHOOK"].strip())
           if not hook:
               raise SystemExit("Missing or invalid DISCORD_CI_ALERTS_WEBHOOK")
@@ -75,4 +157,13 @@ jobs:
           message = discord("POST", json.dumps(payload))
           if message.get("channel_id") != channel or not message.get("id"):
               raise SystemExit("Discord did not confirm delivery")
+          if "embeds" in payload:
+              received = message.get("embeds") or []
+              expected = payload["embeds"][0]
+              if not received or received[0].get("description") != expected["description"]:
+                  raise SystemExit("Discord did not confirm the failure details")
+              fields = received[0].get("fields", [])
+              if len(fields) != len(expected.get("fields", [])):
+                  raise SystemExit("Discord did not confirm all job details")
+              print(f"Discord confirmed the alert with {len(fields)} failed job(s).")
           print("Discord confirmed delivery.")
