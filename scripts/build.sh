@@ -89,6 +89,7 @@ PYTHON
 cp "${TEMPLATE_DIR}/Core.lua" "${OUT_DIR}/Core.lua"
 cp "${TEMPLATE_DIR}/Functions.lua" "${OUT_DIR}/Functions.lua"
 cp "${TEMPLATE_DIR}/Settings.lua" "${OUT_DIR}/Settings.lua"
+cp "${TEMPLATE_DIR}/LICENSE" "${OUT_DIR}/LICENSE"
 cp "${DAMAGE_METER_FILE}" "${OUT_DIR}/DamageMeter.lua"
 for file in EditMode EditModeNavigation EditModeNavigationDefaults EditModeNavigationProfiles; do
 	cp "${CORE_SOURCE_DIR}/Core/${file}.lua" "${OUT_DIR}/Core/${file}.lua"

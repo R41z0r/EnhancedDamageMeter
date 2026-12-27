@@ -30,7 +30,7 @@ TOC = "EnhancedDamageMeter.toc"
 
 
 def normalized(name, data):
-    if name.endswith((".lua", ".toc", ".xml", ".txt")):
+    if name == "LICENSE" or name.endswith((".lua", ".toc", ".xml", ".txt")):
         data = data.replace(b"\r\n", b"\n")
     if name == TOC:
         data = re.sub(rb"^## Version: .+$", b"## Version: @project-version@", data, flags=re.M)
