@@ -10,7 +10,8 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 # Preserve line numbers when ignoring Lua comments and string literals.
 NON_CODE = re.compile(r"""(?:--)?\[(=*)\[.*?\]\1\]|--[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""", re.S)
-HELPER = re.compile(r"\baddon\s*\.\s*(functions|PixelUtil)\s*[.:]\s*(\w+)")
+HOST_TABLES = "functions|PixelUtil|ContextMenu"
+HELPER = re.compile(rf"\baddon\s*\.\s*({HOST_TABLES})\s*[.:]\s*(\w+)")
 
 
 def interfaces(toc):
@@ -27,12 +28,12 @@ def helper_references(source):
     """Check literal helper references, including local bindings in untested paths."""
     code = NON_CODE.sub(lambda m: " " + "\n" * m[0].count("\n"), source)
     # Resolve simple table aliases such as "local PixelUtil = addon.PixelUtil".
-    for alias, scope in re.findall(r"^\s*local (\w+) = addon\.(functions|PixelUtil)[ \t]*$", code, re.M):
+    for alias, scope in re.findall(rf"^\s*local (\w+) = addon\.({HOST_TABLES})[ \t]*$", code, re.M):
         code = re.sub(rf"(?<![\w.:]){alias}(?=\s*[.:])", f"addon.{scope}", code)
 
     # Ignore declarations and optional parent integrations with local guards.
     # A later unconditional reference to the same helper must still be checked.
-    code = re.sub(r"\bfunction addon\.(functions|PixelUtil)\.\w+\(", "(", code)
+    code = re.sub(rf"\bfunction addon\.({HOST_TABLES})\.\w+\(", "(", code)
     code = re.sub(r"\bif (addon\.functions\.\w+) then (?:return )?\1\(", "(", code)
     code = re.sub(r"\bnot (addon\.functions\.\w+) then return end\s+"
                   r"(?:self\.\w+ = true\s+)?local \w+ = \1\b",

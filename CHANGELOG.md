@@ -4,6 +4,12 @@ Standalone package for the EnhanceQoL damage meter.
 
 ## Unreleased
 
+## [13.33.2.1] - 2026-12-30
+
+### Fixed
+
+- Restored the history menu, report channel picker, and launcher right-click menu.
+
 ## [13.33.2] - 2026-12-27
 
 ### Changed

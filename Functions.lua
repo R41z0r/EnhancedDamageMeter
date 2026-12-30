@@ -6,6 +6,19 @@ local SharedMedia = LibStub("LibSharedMedia-3.0", true)
 addon.functions = addon.functions or {}
 addon.PixelUtil = addon.PixelUtil or {}
 
+-- The standalone meter uses Blizzard menus for the shared meter's menu descriptions.
+addon.ContextMenu = {
+	CreateContextMenu = function(owner, generator)
+		return MenuUtil.CreateContextMenu(owner, generator)
+	end,
+	CreateRootMenuDescription = function()
+		return MenuUtil.CreateRootMenuDescription(_G.MenuVariants.GetDefaultContextMenuMixin())
+	end,
+	OpenMenu = function(owner, description, anchor)
+		return Menu.GetManager():OpenMenu(owner, description, anchor)
+	end,
+}
+
 function addon.functions.MouseIsOver(region, topOffset, bottomOffset, leftOffset, rightOffset)
 	if not region then return false end
 	if _G.MouseIsOver then return _G.MouseIsOver(region, topOffset, bottomOffset, leftOffset, rightOffset) end

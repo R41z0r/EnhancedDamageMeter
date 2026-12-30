@@ -47,6 +47,14 @@ return addon.functions.Real()
 """
         self.assertEqual(list(validate.helper_references(code)), [('functions.Real', 7)])
 
+    def test_requires_context_menu_methods_even_with_a_guard(self):
+        code = ("local menu = addon.ContextMenu\n"
+                "if not menu then return end\n"
+                "menu.OpenMenu(owner, description, anchor)\n"
+                "if addon.ContextMenu then addon.ContextMenu.CreateContextMenu(owner, build) end")
+        self.assertEqual(list(validate.helper_references(code)), [
+            ('ContextMenu.OpenMenu', 3), ('ContextMenu.CreateContextMenu', 4)])
+
     def test_guard_does_not_exempt_later_call(self):
         code = """if addon.functions.SortVisibilityRuleOptions then return addon.functions.SortVisibilityRuleOptions(opts) end
 addon.functions.SortVisibilityRuleOptions(opts)
